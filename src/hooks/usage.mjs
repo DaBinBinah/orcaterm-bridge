@@ -29,21 +29,25 @@ const round2 = (n) => Math.round(n * 100) / 100
 /**
  * getQuota 响应 → magpie 的额度窗口；读不出总数就返回 null（宁可空，也不显示编出来的数）。
  *
- * @returns {{name: string, used: number, remaining: number, limit: number, unit: string, resetsAt?: string} | null}
+ * ⚠ magpie 的 `used` 是**已用百分比**，积分数量放 `amount`。把积分数填进 `used`，
+ *   用到 100 积分就会被当成 100% 用完而停用账号（0.1.3 及以前就是这样）。
+ *
+ * @returns {{name: string, used: number, amount: number, limit: number, unit: string, display: string, resetsAt?: string} | null}
  */
 export function parseQuota(payload) {
   if (!payload || payload.error || ![0, 200].includes(Number(payload.code ?? NaN))) return null
   const data = Array.isArray(payload.data) ? payload.data[0] : payload.data
   if (typeof data?.limitTotal !== "number" || !Number.isFinite(data.limitTotal)) return null
-  const used = round2((Number(data.usedInput) || 0) + (Number(data.usedOutput) || 0))
+  const amount = round2((Number(data.usedInput) || 0) + (Number(data.usedOutput) || 0))
   const limit = round2(data.limitTotal)
   const resetAt = Date.parse(`${String(data.cycleEndTime ?? "").replace(" ", "T")}+08:00`)
   return {
     name: QUOTA_NAME,
-    used,
-    remaining: Math.max(0, round2(limit - used)),
+    used: limit > 0 ? Math.min(100, (amount / limit) * 100) : 100,
+    amount,
     limit,
     unit: "积分",
+    display: `${amount.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")}`,
     ...(Number.isFinite(resetAt) ? { resetsAt: new Date(resetAt).toISOString() } : {}),
   }
 }
@@ -96,10 +100,6 @@ function fallbackUsage() {
   }
 }
 
-function displayOf(window) {
-  return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）`
-}
-
 const USAGE_CACHE = new Map()
 
 /** 成功聊天后主动失效，避免卡片在 60s 内继续显示旧积分。 */
@@ -138,7 +138,7 @@ export function usageHook() {
       if (!res?.ok || typeof res.text !== "function") return fallbackUsage()
       const window = parseQuota(parseJson(await res.text()))
       if (!window) return fallbackUsage()
-      const value = { windows: [{ ...window, display: displayOf(window), aside: false }] }
+      const value = { windows: [{ ...window, aside: false }] }
       USAGE_CACHE.set(cred.key, { at: Date.now(), value })
       return value
     } catch {

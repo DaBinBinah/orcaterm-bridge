@@ -96,10 +96,11 @@ test("usageHook：两种登录都查官网的积分接口，鉴权跟对话一�
     assert.equal(calls[0].url, QUOTA_URL)
     assert.equal(calls[0].init.headers[header], want)
     assert.deepEqual(JSON.parse(calls[0].init.body), { agentId: ["orcaterm"] })
-    assert.equal(out.windows[0].used, 99.75)
+    assert.equal(out.windows[0].used, 3.325, "used 是百分比，不是积分数")
+    assert.equal(out.windows[0].amount, 99.75)
     assert.equal(out.windows[0].limit, 3000)
     assert.equal(out.windows[0].aside, false)
-    assert.match(out.windows[0].display, /剩余 2900.25/)
+    assert.equal(out.windows[0].display, "99.75 / 3,000")
     assert.equal(out.windows[0].resetsAt, undefined, "接口没给重置日期就不显示")
 
     await usageHook()(creds)
@@ -139,18 +140,24 @@ test("usageHook：getAuth() 抛错也不影响（凭据来源与钩子解耦）"
 
 // ── 积分口径 ───────────────────────────────────────────────────────────────
 
-test("parseQuota：已用 = 输入 + 输出，保留两位小数，用超了剩余也不为负", () => {
+test("parseQuota：数量 = 输入 + 输出，used 是百分比，用超了封顶 100", () => {
   assert.deepEqual(parseQuota(quota({ usedInput: 0.1, usedOutput: 0.2, limitTotal: 1000 })), {
-    name: "AI 问答", used: 0.3, remaining: 999.7, limit: 1000, unit: "积分",
+    name: "AI 问答", used: 0.03, amount: 0.3, limit: 1000, unit: "积分", display: "0.3 / 1,000",
   })
   assert.equal(parseQuota(quota({ limitTotal: 1000 }, 0)).used, 0, "还没用过时没有已用字段")
-  assert.equal(parseQuota({ code: 200, data: { usedInput: 13, limitTotal: 10 } }).remaining, 0, "data 也可能不是数组")
+  assert.equal(parseQuota({ code: 200, data: { usedInput: 13, limitTotal: 10 } }).used, 100, "data 也可能不是数组")
 })
 
 test("parseQuota：本期结束时间按北京时间换算成重置时间，格式不对就不显示", () => {
   const at = (cycleEndTime) => parseQuota(quota({ usedInput: 0, usedOutput: 0, limitTotal: 3000, cycleEndTime })).resetsAt
   assert.equal(at("2027-01-10 23:59:59"), "2027-01-10T15:59:59.000Z")
   for (const bad of [undefined, null, "", "soon"]) assert.equal(at(bad), undefined)
+})
+
+test("parseQuota：真实账号的数据，3000 积分用掉 150 只算 5%", () => {
+  const w = parseQuota(quota({ usedInput: 140, usedOutput: 10, limitTotal: 3000 }))
+  assert.equal(w.used, 5, "超过 100 积分也不能被当成用完")
+  assert.equal(w.amount, 150)
 })
 
 test("parseQuota：没有总数或接口报错 → null，不编数字", () => {
