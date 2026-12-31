@@ -1,0 +1,62 @@
+{
+  "source": "https://dnspod.cloud.tencent.com/ajax/rainbow?action=getRainbowConfig",
+  "group": "orcaterm.内置模型",
+  "version": "v_20261230164045",
+  "models": {
+    "TokenPlan/deepseek-v4-pro": {
+      "rate": 2.4,
+      "vision": false,
+      "deprecated": false
+    },
+    "TokenPlan/deepseek-v4.1-flash": {
+      "rate": 0.2,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenPlan/glm-5.4": {
+      "rate": 1.6,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenPlan/glm-5.3": {
+      "rate": 1.6,
+      "vision": false,
+      "deprecated": false
+    },
+    "TokenPlan/glm-5.3-flash": {
+      "rate": 0.16,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenPlan/kimi-k3.1-pro": {
+      "rate": 2.6,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenPlan/kimi-k3": {
+      "rate": 4,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenPlan/minimax-m4": {
+      "rate": 1,
+      "vision": true,
+      "deprecated": false
+    },
+    "Hunyuan3/hy4": {
+      "rate": 0.6,
+      "vision": false,
+      "deprecated": false
+    },
+    "Hunyuan3/hy4-flash": {
+      "rate": 0.1,
+      "vision": true,
+      "deprecated": false
+    },
+    "Hunyuan3/hy3": {
+      "rate": 0,
+      "vision": false,
+      "deprecated": false
+    }
+  }
+}
