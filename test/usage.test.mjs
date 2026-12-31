@@ -3,26 +3,25 @@
 // 守三条：
 //   1. 有凭据时查真实积分；失败/未登录回退静态说明（8s 超时，不抛到宿主）
 //   2. 未登录也返回同一个窗口 —— 它是产品事实，不是账号状态
-//   3. parseBilling / billingHeaders / csrfCode 作为纯函数仍然正确
+//   3. 积分口径与 OrcaTerm 官网一致：已用 = usedInput + usedOutput，总数 = limitTotal
 
 import { afterEach, test } from "node:test"
 import { __setHttpFetchForTest } from "../src/net.mjs"
 import assert from "node:assert/strict"
 
-import { billingEndpoint, billingHeaders, csrfCode, parseBilling, usageHook, QUOTA_DISPLAY } from "../src/hooks/usage.mjs"
-import { CAPI_URL, OAUTH_BASE } from "../src/context.mjs"
+import { csrfCode } from "../src/credential.mjs"
+import { invalidateUsage, parseQuota, usageHook, QUOTA_DISPLAY, QUOTA_URL } from "../src/hooks/usage.mjs"
 
 const realFetch = globalThis.fetch
 
 afterEach(() => {
   globalThis.fetch = realFetch
   __setHttpFetchForTest(null)
+  invalidateUsage()
 })
 
-/** 造一份 BillingStatus 响应 */
-function billingResponse(stats, extra = {}) {
-  return { data: { Response: { usageStats: stats, ...extra } } }
-}
+/** 造一份 getQuota 响应 */
+const quota = (data, code = 200) => ({ code, message: "ok", data: [data] })
 
 /** 把两层网络都拦住：httpFetch 注入点 + globalThis.fetch，任何一条被调用都算失败 */
 function guardNetwork() {
@@ -83,55 +82,41 @@ test("usageHook：未登录 / 空参 / 非对象 → 同一个窗口（产品事
   assert.deepEqual((await usageHook()("nope")).windows, expected)
 })
 
-test("usageHook：登录后读取真实积分窗口；失败回退静态说明", async () => {
-  const calls = []
-  __setHttpFetchForTest(async (url, init) => {
-    calls.push({ url: String(url), init })
-    return new Response(
-      JSON.stringify({
-        data: { Response: { usageStats: [{ feature: "ai_credits", quotaLimit: 1000, quotaUsed: 20 }] } },
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    )
-  })
-  try {
-    const creds = { access: "eyJhbGciOiJIUzI1NiJ9.payload.sig", metadata: { kind: "oauth" } }
-    const out = await usageHook()(creds)
-    assert.equal(calls.length, 1)
-    assert.equal(out.windows[0].used, 20)
-    assert.equal(out.windows[0].remaining, 980)
-    assert.equal(out.windows[0].aside, false)
-    assert.match(out.windows[0].display, /剩余 980/)
-
-    __setHttpFetchForTest(async () => {
-      throw new Error("billing down")
+test("usageHook：两种登录都查官网的积分接口，鉴权跟对话一致；60 秒内不重复查", async () => {
+  for (const [creds, header, want] of [
+    [OAUTH_CREDS, "authorization", `Bearer ${OAUTH_CREDS.access}`],
+    [COOKIE_CREDS, "cookie", COOKIE_CREDS.access],
+  ]) {
+    const calls = []
+    __setHttpFetchForTest(async (url, init) => {
+      calls.push({ url: String(url), init })
+      return new Response(JSON.stringify(quota({ usedInput: 96.5, usedOutput: 3.25, limitTotal: 3000 })), { status: 200 })
     })
-    const fallback = await usageHook()({ access: "another", metadata: { kind: "oauth" } })
-    assert.equal(fallback.windows[0].display, QUOTA_DISPLAY)
-  } finally {
-    __setHttpFetchForTest(null)
+    const out = await usageHook()(creds)
+    assert.equal(calls[0].url, QUOTA_URL)
+    assert.equal(calls[0].init.headers[header], want)
+    assert.deepEqual(JSON.parse(calls[0].init.body), { agentId: ["orcaterm"] })
+    assert.equal(out.windows[0].used, 99.75)
+    assert.equal(out.windows[0].limit, 3000)
+    assert.equal(out.windows[0].aside, false)
+    assert.match(out.windows[0].display, /剩余 2900.25/)
+    assert.equal(out.windows[0].resetsAt, undefined, "接口没给重置日期就不显示")
+
+    await usageHook()(creds)
+    assert.equal(calls.length, 1)
   }
 })
 
-test("usageHook：cookie 链路打 CAPI_URL 并带 uin/skey", async () => {
-  const calls = []
-  __setHttpFetchForTest(async (url, init) => {
-    calls.push({ url: String(url), init })
-    return new Response(
-      JSON.stringify({ data: { Response: { usageStats: [{ feature: "ai_credits", quotaLimit: 1000, quotaUsed: 5 }] } } }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    )
-  })
-  try {
-    const creds = { access: ["uin=o1", "skey=s1"].join("; "), metadata: { kind: "cookie", uin: "o1", skey: "s1" } }
-    const out = await usageHook()(creds)
-    assert.equal(calls.length, 1)
-    assert.ok(calls[0].url.startsWith(CAPI_URL))
-    assert.match(String(calls[0].init.headers.cookie), /uin=o1/)
-    assert.match(String(calls[0].init.headers.cookie), /skey=s1/)
-    assert.equal(out.windows[0].used, 5)
-  } finally {
-    __setHttpFetchForTest(null)
+test("usageHook：断网、登录失效 → 回退文字说明，不显示假的 0", async () => {
+  for (const reply of [
+    async () => { throw new Error("down") },
+    async () => new Response(JSON.stringify({ code: "10050000", message: "Invalid or expired AccessToken", error: {} })),
+    async () => new Response(JSON.stringify({ code: 500, message: "VERIFY_SKEY_UIN_FAILED", error: {} })),
+  ]) {
+    __setHttpFetchForTest(reply)
+    const out = await usageHook()(OAUTH_CREDS)
+    assert.equal(out.windows[0].display, QUOTA_DISPLAY)
+    assert.equal(out.windows[0].used, undefined)
   }
 })
 
@@ -152,55 +137,20 @@ test("usageHook：getAuth() 抛错也不影响（凭据来源与钩子解耦）"
   assert.equal(report.windows[0].display, QUOTA_DISPLAY)
 })
 
-// ── 上游契约的纯函数（描述 DescribeUserBillingStatus 的形状，恢复真实查询时的积木）──────
+// ── 积分口径 ───────────────────────────────────────────────────────────────
 
-test("parseBilling：取 ai_credits / hunyuan_ai，单位「积分」", () => {
-  const [w] = parseBilling(
-    billingResponse([
-      { feature: "session_share", quotaLimit: "999", quotaUsed: "1" },
-      { feature: "hunyuan_ai", quotaLimit: "100", quotaUsed: "20" },
-    ]),
-  )
-  assert.deepEqual(w, { name: "AI 问答", used: 20, remaining: 80, limit: 100, unit: "积分" })
+test("parseQuota：已用 = 输入 + 输出，保留两位小数，用超了剩余也不为负", () => {
+  assert.deepEqual(parseQuota(quota({ usedInput: 0.1, usedOutput: 0.2, limitTotal: 1000 })), {
+    name: "AI 问答", used: 0.3, remaining: 999.7, limit: 1000, unit: "积分",
+  })
+  assert.equal(parseQuota(quota({ limitTotal: 1000 }, 0)).used, 0, "还没用过时没有已用字段")
+  assert.equal(parseQuota({ code: 200, data: { usedInput: 13, limitTotal: 10 } }).remaining, 0, "data 也可能不是数组")
 })
 
-test("parseBilling：quotaLimit 不是有限数 → 不收（宁可空也不编上限）", () => {
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaLimit: "abc", quotaUsed: 1 }])), [])
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaUsed: 1 }])), [])
-  assert.deepEqual(parseBilling(null), [])
-  assert.deepEqual(parseBilling({}), [])
-})
-
-test("parseBilling：没有 hunyuan_ai 这条 → 空数组（不拿别的 feature 充数）", () => {
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "session_share", quotaLimit: 10, quotaUsed: 3 }])), [])
-})
-
-test("parseBilling：用超了 remaining 也不为负", () => {
-  const [window] = parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaLimit: 10, quotaUsed: 13 }]))
-  assert.equal(window.used, 13)
-  assert.equal(window.remaining, 0)
-  assert.equal(window.unit, "积分")
-})
-
-test("parseBilling：quotaEndDate → resetsAt ISO", () => {
-  const [w] = parseBilling(
-    billingResponse([
-      { feature: "ai_credits", quotaLimit: 1000, quotaUsed: 1, quotaEndDate: "2027-01-01T00:00:00.000Z" },
-    ]),
-  )
-  assert.equal(w.resetsAt, "2027-01-01T00:00:00.000Z")
-})
-
-test("billingEndpoint/billingHeaders：链路决定域名与凭据位置", () => {
-  const cookie = { kind: "cookie", token: "", uin: "o1", skey: "s1", p_uin: "", p_skey: "" }
-  const oauth = { kind: "oauth", token: "tok", uin: "", skey: "", p_uin: "", p_skey: "" }
-
-  assert.ok(billingEndpoint(cookie, 1).startsWith(CAPI_URL))
-  assert.ok(billingEndpoint(cookie, 1).endsWith("&t=1"))
-  assert.ok(billingEndpoint(oauth, 1).startsWith(`${OAUTH_BASE}/cgi/api`))
-  assert.equal(billingHeaders(cookie, 1).cookie, "uin=o1; skey=s1")
-  assert.equal(billingHeaders(oauth, 1).cookie, "ot_session=tok")
-  assert.equal(billingHeaders(oauth, 1)["x-csrfcode"], undefined) // JWT 链路不需要 csrf
+test("parseQuota：没有总数或接口报错 → null，不编数字", () => {
+  for (const bad of [null, {}, quota({ usedInput: 1 }), quota({ limitTotal: "abc" }), quota({ limitTotal: 9 }, 500), { code: 200, data: [] }]) {
+    assert.equal(parseQuota(bad), null)
+  }
 })
 
 test("csrfCode：djb2 低 31 位（十进制字符串）", () => {

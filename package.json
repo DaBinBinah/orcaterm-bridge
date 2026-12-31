@@ -1,6 +1,6 @@
 {
   "name": "orcaterm-bridge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "DaBin (https://x.com/yedabinbinah)",
   "description": "腾讯云 OrcaTerm（遨驰终端）AI 反代插件 / unofficial Tencent Cloud OrcaTerm AI reverse proxy plugin for Magpie & OpenCode",
   "type": "module",

@@ -605,8 +605,6 @@ async function handleChat(args, creds, state) {
   // 每次真实请求都给心跳补一次「最新凭据」，让定时器在空闲期也能续（0.8.3）。
   noteKeepAlive(fresh.renewed ? fresh.creds : creds)
 
-  invalidateUsage(cred.key)
-
   const prepared = prepareChat(body)
   const upstream = buildUpstream(prepared, cred)
 
@@ -793,6 +791,8 @@ async function handleChat(args, creds, state) {
 
   const completionAction =
     typeof completion?.action === "string" ? String(completion.action).toLowerCase() : action
+
+  invalidateUsage(cred.key) // 答完才扣完积分，这时清缓存，卡片下次刷新就是新数字
 
   if (prepared.stream) {
     const sse = completionToSse(completion, { includeUsage: prepared.includeUsage })
