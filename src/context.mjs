@@ -61,41 +61,34 @@ export const VISION_MODEL_IDS = Object.freeze(
 // 上游硬上限：超过就夹紧，不发上游（SPEC §3）
 export const MAX_TOKENS_CAP = 8096
 
-// 有效上下文：约 20 万字符。超阈值不是裁到刚好 200k，而是**裁到 100k**
-// （一次裁到位，免得每个请求都触发一次裁剪）。
 /**
- * 声明的上下文窗口（token）。默认用 SPEC 里的实测值（deepseek 128k / GLM 200k / Kimi·混元 256k）。
+ * 声明的上下文窗口（token）。默认用官方公布的数字，来源见下面的 SPECS。
  *
- * ⚠ 为什么给一个覆盖开关：magpie 会按**这个声明值**拦请求 —— 会话历史超过就
- *   「请求超出其 N K 上下文 · 已跳过」，表现出来像模型不可用。而上游服务端实测能吃
- *   120 万字符（≈1M token 量级）的请求体，只是模型注意力在 ~20 万字符之后会漏读中间。
- *   所以这是「保守声明」与「能塞多少」之间的取舍，交给用户用环境变量决定。
- *
+ * magpie 会按这个值判断一段对话还能不能发给该模型，所以不能随手写小。
+ * 想让客户端更早压缩对话（省积分），可以自己设小一点：
  *   ORCATERM_CONTEXT_TOKENS=200000  → 所有模型统一声成 20 万 token
- *   不设                            → 用每个模型自己的实测值（推荐）
  */
 export const CONTEXT_OVERRIDE = (() => {
   const n = Number(String(process.env.ORCATERM_CONTEXT_TOKENS ?? "").trim())
   return Number.isFinite(n) && n >= 8_000 ? Math.floor(n) : 0
 })()
 
-/** 声明给宿主看的上下文（token）：有覆盖用覆盖，否则用该模型的实测值（纯函数，便于测试） */
+/** 声明给宿主看的上下文（token）：有覆盖用覆盖，否则用官方值（纯函数，便于测试） */
 export function declaredContext(spec, override = CONTEXT_OVERRIDE) {
   return override || spec?.context || 0
 }
 
-/** 裁剪阈值（字符）也可覆盖：ORCATERM_TRIM_CHARS。默认 20 万字符 —— 超过后模型开始漏读中间 */
+/** 按字符数提前裁剪历史：ORCATERM_TRIM_CHARS=200000。不设就按模型的官方最大输入来裁 */
 export const TRIM_OVERRIDE = (() => {
   const n = Number(String(process.env.ORCATERM_TRIM_CHARS ?? "").trim())
   return Number.isFinite(n) && n >= 20_000 ? Math.floor(n) : 0
 })()
 
-export const CONTEXT_CHARS_LIMIT = 200_000
-export const TRIM_THRESHOLD_CHARS = TRIM_OVERRIDE || 200_000
-export const TRIM_TARGET_CHARS = 100_000
-// 「最近 8 轮」= transcript 里最近 8 条消息（上游把历史压成一行一轮的纯文本，
-// 所以这里的「轮」就是一条消息，不是一问一答两条）
-export const KEEP_RECENT_MESSAGES = 8
+/** 该模型的官方最大输入（token）；不认识的模型返回 0 = 不裁，交给上游判断 */
+export function maxInputTokens(model) {
+  const id = canonicalModelId(model)
+  return SPECS.find((spec) => spec.id === id)?.maxInput ?? 0
+}
 
 // 限流：10 次/分钟/账号 → 同账号相邻两次请求最小间隔 6000ms
 export const MIN_REQUEST_INTERVAL_MS = 6000
@@ -129,18 +122,22 @@ const withRate = (name, rate, note = "") => `${name} · ${rateLabel(rate)}${note
 
 // 2026-12-30 起官方把第三方模型的编号从 TokenHub/… 换成 TokenPlan/…，旧编号权重归零；
 // 旧编号按最后一段名字归一到新编号，所以老配置不用改。thinkingOff = 官方是否提供「关闭思考」。
+//
+// context / maxInput 抄自腾讯云官方模型列表（2026-12-29 版），npm run sync-models 会核对：
+//   https://cloud.tencent.com/document/product/1823/130051
+// OrcaTerm 自己的模型表只给 DeepSeek 两个和 Kimi-K3 写了 1M，与这份列表一致。
 const SPECS = Object.freeze([
-  { id: "TokenPlan/deepseek-v4-pro", name: "Deepseek-V4-Pro", displayName: withRate("Deepseek-V4-Pro", 2.4), rate: 2.4, thinking: true, thinkingOff: true, context: 128000, aliases: ["deepseek-v4-pro", "deepseek"] },
-  { id: "TokenPlan/deepseek-v4.1-flash", name: "DeepSeek-V4.1-Flash", displayName: withRate("DeepSeek-V4.1-Flash", 0.2), rate: 0.2, thinking: true, thinkingOff: true, context: 128000, aliases: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-flash"] },
-  { id: "TokenPlan/glm-5.4", name: "GLM-5.4", displayName: withRate("GLM-5.4", 1.6), rate: 1.6, thinking: true, thinkingOff: false, context: 200000, aliases: ["glm-5.4"] },
-  { id: "TokenPlan/glm-5.3", name: "GLM-5.3", displayName: withRate("GLM-5.3", 1.6), rate: 1.6, thinking: true, thinkingOff: false, context: 200000, aliases: ["glm-5.3", "glm"] },
-  { id: "TokenPlan/glm-5.3-flash", name: "GLM-5.3-Flash", displayName: withRate("GLM-5.3-Flash", 0.16), rate: 0.16, thinking: true, thinkingOff: false, context: 200000, aliases: ["glm-5.3-flash"] },
-  { id: "TokenPlan/kimi-k3.1-pro", name: "Kimi-K3.1-Pro", displayName: withRate("Kimi-K3.1-Pro", 2.6), rate: 2.6, thinking: true, thinkingOff: false, context: 256000, aliases: ["kimi-k3.1-pro", "kimi-k3.1"] },
-  { id: "TokenPlan/kimi-k3", name: "Kimi-K3", displayName: withRate("Kimi-K3", 4), rate: 4, thinking: true, thinkingOff: false, context: 256000, aliases: ["kimi-k3", "kimi", "moonshot"] },
-  { id: "TokenPlan/minimax-m4", name: "Minimax-M4", displayName: withRate("Minimax-M4", 1), rate: 1, thinking: true, thinkingOff: false, context: 200000, aliases: ["minimax-m4", "minimax"] },
-  { id: "Hunyuan3/hy4", name: "Hy4", displayName: withRate("Hy4", 0.6), rate: 0.6, thinking: true, thinkingOff: true, context: 256000, aliases: ["hy4"] },
-  { id: "Hunyuan3/hy4-flash", name: "Hy4.1-flash", displayName: withRate("Hy4.1-flash", 0.1), rate: 0.1, thinking: true, thinkingOff: true, context: 256000, aliases: ["hy4.1-flash", "hy4-flash"] },
-  { id: "Hunyuan3/hy3", name: "Hy3", displayName: withRate("Hy3", 0, "即将下线"), rate: 0, thinking: true, thinkingOff: true, context: 256000, aliases: ["hy3", "hunyuan"] },
+  { id: "TokenPlan/deepseek-v4-pro", name: "Deepseek-V4-Pro", displayName: withRate("Deepseek-V4-Pro", 2.4), rate: 2.4, thinking: true, thinkingOff: true, context: 1_000_000, maxInput: 1_000_000, aliases: ["deepseek-v4-pro", "deepseek"] },
+  { id: "TokenPlan/deepseek-v4.1-flash", name: "DeepSeek-V4.1-Flash", displayName: withRate("DeepSeek-V4.1-Flash", 0.2), rate: 0.2, thinking: true, thinkingOff: true, context: 1_000_000, maxInput: 1_000_000, aliases: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-flash"] },
+  { id: "TokenPlan/glm-5.4", name: "GLM-5.4", displayName: withRate("GLM-5.4", 1.6), rate: 1.6, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["glm-5.4"] },
+  { id: "TokenPlan/glm-5.3", name: "GLM-5.3", displayName: withRate("GLM-5.3", 1.6), rate: 1.6, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["glm-5.3", "glm"] },
+  { id: "TokenPlan/glm-5.3-flash", name: "GLM-5.3-Flash", displayName: withRate("GLM-5.3-Flash", 0.16), rate: 0.16, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["glm-5.3-flash"] },
+  { id: "TokenPlan/kimi-k3.1-pro", name: "Kimi-K3.1-Pro", displayName: withRate("Kimi-K3.1-Pro", 2.6), rate: 2.6, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["kimi-k3.1-pro", "kimi-k3.1"] },
+  { id: "TokenPlan/kimi-k3", name: "Kimi-K3", displayName: withRate("Kimi-K3", 4), rate: 4, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["kimi-k3", "kimi", "moonshot"] },
+  { id: "TokenPlan/minimax-m4", name: "Minimax-M4", displayName: withRate("Minimax-M4", 1), rate: 1, thinking: true, thinkingOff: false, context: 1_000_000, maxInput: 1_000_000, aliases: ["minimax-m4", "minimax"] },
+  { id: "Hunyuan3/hy4", name: "Hy4", displayName: withRate("Hy4", 0.6), rate: 0.6, thinking: true, thinkingOff: true, context: 1_000_000, maxInput: 960_000, aliases: ["hy4"] },
+  { id: "Hunyuan3/hy4-flash", name: "Hy4.1-flash", displayName: withRate("Hy4.1-flash", 0.1), rate: 0.1, thinking: true, thinkingOff: true, context: 1_000_000, maxInput: 960_000, aliases: ["hy4.1-flash", "hy4-flash"] },
+  { id: "Hunyuan3/hy3", name: "Hy3", displayName: withRate("Hy3", 0, "即将下线"), rate: 0, thinking: true, thinkingOff: true, context: 256_000, maxInput: 192_000, aliases: ["hy3", "hunyuan"] },
 ])
 
 /**
@@ -184,6 +181,7 @@ export function modelSpecs() {
     thinking: s.thinking,
     thinkingOff: s.thinkingOff,
     context: s.context,
+    maxInput: s.maxInput,
     aliases: [...s.aliases],
   }))
 }

@@ -4,7 +4,7 @@
 //
 //   OpenAI 请求体
 //     → max_tokens 夹紧 8096（SPEC §3，超了上游直接 400）
-//     → 超 20 万字符先 trimTranscript（丢最老轮次，system 不丢）
+//     → 超过模型最大输入先 trimForModel（丢最老轮次，system 不丢）
 //     → toUpstreamBody（system 走 emphasisPrompt，不走 input.input 前缀）
 //     → await pacer.wait(账号 key)（同账号最小间隔 6000ms，10 次/分钟）
 //     → POST {CHAT_URL}  + Cookie: uin=…; skey=…（或 Authorization: Bearer，见下）
@@ -55,7 +55,6 @@ import { appendFileSync } from "node:fs"
 import {
   BASE_V1,
   CHAT_URL,
-  CONTEXT_CHARS_LIMIT,
   DEFAULT_MODEL,
   MAX_TOKENS_CAP,
   MIN_REQUEST_INTERVAL_MS,
@@ -63,7 +62,7 @@ import {
   newConversationId,
   requestWantsThinking,
 } from "../context.mjs"
-import { toUpstreamBody, trimTranscript } from "../body.mjs"
+import { toUpstreamBody, trimForModel } from "../body.mjs"
 import { collectCompletion, completionToSse, detectAction, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
@@ -153,21 +152,6 @@ function envNumber(name) {
 // 凭据解析只在 src/credential.mjs 一份；这里 re-export 保持旧测试/调用点兼容。
 export { authHeaders, credentialOf, parseCookiePair } from "../credential.mjs"
 
-/** 消息正文的纯文本（用于估算 transcript 字符数）*/
-function textOf(content) {
-  if (typeof content === "string") return content
-  if (Array.isArray(content)) {
-    return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
-  }
-  return ""
-}
-
-function transcriptChars(messages) {
-  let total = 0
-  for (const message of messages) total += textOf(message?.content).length + 8 // +8 粗算 role/分隔开销
-  return total
-}
-
 // ── 请求构造 ─────────────────────────────────────────────────────────
 
 /**
@@ -202,16 +186,9 @@ export function prepareChat(args = {}) {
     if (Number.isFinite(n) && n > MAX_TOKENS_CAP) body[key] = MAX_TOKENS_CAP
   }
 
-  // 超 20 万字符先裁最老轮次：上游有效上下文 ~200k 字符，超了会丢中间或直接失败
-  const messages = Array.isArray(body.messages) ? body.messages : []
-  let dropped = 0
-  if (transcriptChars(messages) > CONTEXT_CHARS_LIMIT) {
-    const trimmed = trimTranscript(messages, { limitChars: CONTEXT_CHARS_LIMIT, keepTurns: 8 })
-    if (Array.isArray(trimmed?.messages)) {
-      body.messages = trimmed.messages
-      dropped = Number(trimmed.dropped) || 0
-    }
-  }
+  // 超过该模型的官方最大输入才裁最老轮次
+  const { messages, dropped } = trimForModel(body.messages, model)
+  if (dropped > 0) body.messages = messages
 
   // 本 provider 不声明工具能力：客户端即使发来 tools/tool_choice 也不注入、
   // 不伪装成 native tool，更不把文本标记翻译成 tool_calls。

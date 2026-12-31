@@ -11,7 +11,7 @@
 
 **腾讯云 [OrcaTerm（遨驰终端）](https://orcaterm.com/) AI 反代插件**：微信扫码登录，把 OrcaTerm 自带的 AI 积分接进 **Magpie**，在各种客户端里使用 DeepSeek、GLM、Kimi、MiniMax 和混元
 
-> 0.1.0 还没有用真实账号完整验证，目前只通过了本地模拟测试
+> 目前还没有用真实账号完整验证，只通过了本地模拟测试
 
 ## 怎么用（3 步）
 
@@ -23,21 +23,21 @@
 
 倍率越高，扣的积分越多，模型名后面会直接标出来：
 
-| 模型 | 倍率 | 看图 |
-|---|---|---|
-| Hy3 | 免费，官方标注“即将下线” | |
-| Hy4.1-flash（默认） | x0.1 | ✓ |
-| GLM-5.3-Flash | x0.16 | ✓ |
-| DeepSeek-V4.1-Flash | x0.2 | ✓ |
-| Hy4 | x0.6 | |
-| Minimax-M4 | x1 | ✓ |
-| GLM-5.3 | x1.6 | |
-| GLM-5.4 | x1.6 | ✓ |
-| Deepseek-V4-Pro | x2.4 | |
-| Kimi-K3.1-Pro | x2.6 | ✓ |
-| Kimi-K3 | x4 | ✓ |
+| 模型 | 倍率 | 上下文 | 看图 |
+|---|---|---|---|
+| Hy3 | 免费，官方标注“即将下线” | 256K | |
+| Hy4.1-flash（默认） | x0.1 | 1M | ✓ |
+| GLM-5.3-Flash | x0.16 | 1M | ✓ |
+| DeepSeek-V4.1-Flash | x0.2 | 1M | ✓ |
+| Hy4 | x0.6 | 1M | |
+| Minimax-M4 | x1 | 1M | ✓ |
+| GLM-5.3 | x1.6 | 1M | |
+| GLM-5.4 | x1.6 | 1M | ✓ |
+| Deepseek-V4-Pro | x2.4 | 1M | |
+| Kimi-K3.1-Pro | x2.6 | 1M | ✓ |
+| Kimi-K3 | x4 | 1M | ✓ |
 
-都会思考。倍率来自 OrcaTerm 官方模型表（2026-12-30 版），官方调价后以 OrcaTerm 客户端显示的为准
+都会思考。倍率来自 OrcaTerm 官方模型表（2026-12-30 版），官方调价后以 OrcaTerm 客户端显示的为准。上下文来自[腾讯云官方模型列表](https://cloud.tencent.com/document/product/1823/130051)（2026-12-29 版）
 
 ## 有什么
 
@@ -50,7 +50,9 @@
 
 - **不支持工具调用**：只能聊天问答，不能让编程助手通过它读写文件或执行命令
 - **回答不是逐字蹦出来的**：插件等 OrcaTerm 答完再一次性显示，长回答要多等一会儿
-- 单次输出最多 8096 tokens，对话超过约 20 万字会丢掉最早的内容
+- 单次输出按最多 8096 tokens 声明
+- 对话超过模型的最大输入（Hy3 为 192K，Hy4 和 Hy4.1-flash 为 960K，其余 1M）时，会丢掉最早的内容
+- 对话越长，每次提问扣的积分越多。想省一点，可以设置 `ORCATERM_CONTEXT_TOKENS=200000`，让客户端更早压缩对话
 - `temperature`、`top_p` 这类参数 OrcaTerm 不支持，填了会被忽略
 
 ## 登录方式
@@ -72,11 +74,11 @@
 
 ## English
 
-An **unofficial reverse proxy plugin for Tencent Cloud [OrcaTerm](https://orcaterm.com/)**. Use its built-in AI credits in **Magpie** with DeepSeek, GLM, Kimi, MiniMax and Hunyuan models. Version 0.1.0 has only been tested against local mocks, not yet with a real account.
+An **unofficial reverse proxy plugin for Tencent Cloud [OrcaTerm](https://orcaterm.com/)**. Use its built-in AI credits in **Magpie** with DeepSeek, GLM, Kimi, MiniMax and Hunyuan models. It has only been tested against local mocks, not yet with a real account.
 
 1. **Install**: `magpie plugin add orcaterm-bridge`
 2. **Sign in**: `magpie plugin login orcaterm-bridge`, then scan the QR code with WeChat.
-3. **Pick a model**: any `orcaterm-bridge/…` model. The credit rate is shown in each name.
+3. **Pick a model**: any `orcaterm-bridge/…` model. The credit rate is shown in each name. Context is 1M tokens for every model except Hy3 (256K), as listed by Tencent Cloud.
 
 Automatic renewal, a credit card, image input on some models and per-account rate limiting are included. **Tool calls are not supported**, so coding agents cannot edit files through it, and each answer is delivered in one piece once it is complete. Pasting the `uin` + `skey` cookie also works, but it grants access to your whole Tencent Cloud console, so prefer the QR code. It relies on a private API and may break or put your account at risk.
 

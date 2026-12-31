@@ -30,10 +30,6 @@ import {
   ICON,
   DEFAULT_MODEL,
   MAX_TOKENS_CAP,
-  CONTEXT_CHARS_LIMIT,
-  TRIM_THRESHOLD_CHARS,
-  TRIM_TARGET_CHARS,
-  KEEP_RECENT_MESSAGES,
   MIN_REQUEST_INTERVAL_MS,
   VISION_MODEL_IDS,
   modelSpecs,
@@ -45,26 +41,26 @@ import {
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
 
-/** SPEC §2 的表，逐行抄下来当对照（写错这里就等于把 SPEC 改了）。 */
+/** 官方数字：[id, 名字, 思考, 上下文, 最大输入]，来源 cloud.tencent.com/document/product/1823/130051 */
 const EXPECTED = [
-  ["TokenPlan/deepseek-v4-pro", "Deepseek-V4-Pro", true, 128000],
-  ["TokenPlan/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", true, 128000],
-  ["TokenPlan/glm-5.4", "GLM-5.4", true, 200000],
-  ["TokenPlan/glm-5.3", "GLM-5.3", true, 200000],
-  ["TokenPlan/glm-5.3-flash", "GLM-5.3-Flash", true, 200000],
-  ["TokenPlan/kimi-k3.1-pro", "Kimi-K3.1-Pro", true, 256000],
-  ["TokenPlan/kimi-k3", "Kimi-K3", true, 256000],
-  ["TokenPlan/minimax-m4", "Minimax-M4", true, 200000],
-  ["Hunyuan3/hy4", "Hy4", true, 256000],
-  ["Hunyuan3/hy4-flash", "Hy4.1-flash", true, 256000],
-  ["Hunyuan3/hy3", "Hy3", true, 256000],
+  ["TokenPlan/deepseek-v4-pro", "Deepseek-V4-Pro", true, 1_000_000, 1_000_000],
+  ["TokenPlan/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", true, 1_000_000, 1_000_000],
+  ["TokenPlan/glm-5.4", "GLM-5.4", true, 1_000_000, 1_000_000],
+  ["TokenPlan/glm-5.3", "GLM-5.3", true, 1_000_000, 1_000_000],
+  ["TokenPlan/glm-5.3-flash", "GLM-5.3-Flash", true, 1_000_000, 1_000_000],
+  ["TokenPlan/kimi-k3.1-pro", "Kimi-K3.1-Pro", true, 1_000_000, 1_000_000],
+  ["TokenPlan/kimi-k3", "Kimi-K3", true, 1_000_000, 1_000_000],
+  ["TokenPlan/minimax-m4", "Minimax-M4", true, 1_000_000, 1_000_000],
+  ["Hunyuan3/hy4", "Hy4", true, 1_000_000, 960_000],
+  ["Hunyuan3/hy4-flash", "Hy4.1-flash", true, 1_000_000, 960_000],
+  ["Hunyuan3/hy3", "Hy3", true, 256_000, 192_000],
 ]
 
-test("模型表 = SPEC §2 的 11 行，一字不差", () => {
+test("模型表 = 官方公布的 11 行，一字不差", () => {
   const specs = modelSpecs()
   assert.equal(specs.length, EXPECTED.length, "模型数必须与 SPEC 表一致")
   assert.deepEqual(
-    specs.map((s) => [s.id, s.name, s.thinking, s.context]),
+    specs.map((s) => [s.id, s.name, s.thinking, s.context, s.maxInput]),
     EXPECTED,
   )
   for (const spec of specs) {
@@ -113,10 +109,6 @@ test("常量：对话 URL 必须带全参数（csrfCode 空值也要带）", () 
   assert.equal(SDK, undefined, "magpie 内置 OpenAI SDK：留空")
   assert.equal(DEFAULT_MODEL, "Hunyuan3/hy4-flash")
   assert.equal(MAX_TOKENS_CAP, 8096)
-  assert.equal(CONTEXT_CHARS_LIMIT, 200_000)
-  assert.equal(TRIM_THRESHOLD_CHARS, 200_000)
-  assert.equal(TRIM_TARGET_CHARS, 100_000)
-  assert.equal(KEEP_RECENT_MESSAGES, 8)
   assert.equal(MIN_REQUEST_INTERVAL_MS, 6000, "10 次/分钟 → 6000ms")
 })
 
@@ -289,7 +281,7 @@ test("两套 models 形状互不干扰（每次调用都是新对象）", () => 
   const a = staticModels()
   const glm = modelSpecs().find((s) => s.name === "GLM-5.3").displayName
   a[glm].limit.context = 1
-  assert.equal(staticModels()[glm].limit.context, 200000)
+  assert.equal(staticModels()[glm].limit.context, 1_000_000)
 
   const b = providerModels()
   const hy3 = modelSpecs().find((s) => s.name === "Hy3").displayName
@@ -309,17 +301,18 @@ test("package.json 的 magpie 元数据与源码一致", () => {
   assert.equal(modelSpecs().length, EXPECTED.length)
 })
 
-test("上下文声明：默认用每模型实测值，ORCATERM_CONTEXT_TOKENS 可统一覆盖", async () => {
+test("上下文声明：默认用官方值，ORCATERM_CONTEXT_TOKENS 可统一覆盖", async () => {
   const { declaredContext } = await import("../src/context.mjs")
   assert.equal(declaredContext({ context: 128000 }, 0), 128000, "不覆盖时用模型自己的值")
   assert.equal(declaredContext({ context: 128000 }, 200000), 200000, "覆盖优先")
   assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
-  // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
-  const stat = staticModels()
-  const label = (name) => modelSpecs().find((s) => s.name === name).displayName
-  assert.equal(stat[label("Deepseek-V4-Pro")].limit.context, 128000)
-  assert.equal(stat[label("GLM-5.3")].limit.context, 200000)
-  assert.equal(stat[label("Kimi-K3")].limit.context, 256000)
+  // 两种 models 形状都要声明官方值
+  for (const table of [staticModels(), providerModels()]) {
+    for (const spec of modelSpecs()) {
+      const want = spec.name === "Hy3" ? 256_000 : 1_000_000
+      assert.equal(table[spec.displayName].limit.context, want, spec.name)
+    }
+  }
 })
 
 test("官方改价后，名字里带旧倍率的选择仍然有效", () => {

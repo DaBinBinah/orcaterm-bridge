@@ -188,19 +188,28 @@ test("loader：max_tokens 夹紧到 8096（超了不发上游）", async () => {
   assert.equal(prepareChat({ max_completion_tokens: 128000 }).body.max_completion_tokens, 8096)
 })
 
-test("loader：超 20 万字符先裁最老轮次，最后一条永远保留", async () => {
-  const big = "a".repeat(20_000)
+test("loader：按模型最大输入裁最老轮次，1M 模型的长对话整段发给上游", async () => {
   const messages = [
     { role: "system", content: "人设" },
-    ...Array.from({ length: 14 }, (_, i) => ({ role: "user", content: `${i}:${big}` })),
+    ...Array.from({ length: 14 }, (_, i) => ({ role: "user", content: `第${i}段:${"汉".repeat(20_000)}` })),
     { role: "user", content: "最后的问题" },
   ]
 
-  const prepared = prepareChat({ model: "glm", messages })
-  assert.ok(prepared.dropped > 0)
-  assert.ok(prepared.body.messages.length < messages.length)
-  assert.equal(prepared.body.messages.at(-1).content, "最后的问题")
-  assert.ok(prepared.body.messages.some((m) => m.role === "system")) // system 不丢
+  // 28 万字：超过 Hy3 的 192k，远低于 GLM 的 1M
+  const small = prepareChat({ model: "hy3", messages })
+  assert.ok(small.dropped > 0)
+  assert.equal(small.body.messages.at(-1).content, "最后的问题")
+  assert.ok(small.body.messages.some((m) => m.role === "system")) // system 不丢
+
+  const big = prepareChat({ model: "glm", messages })
+  assert.equal(big.dropped, 0)
+
+  // 真正发出去的请求体里，第一段也必须还在
+  const calls = mockFetch(() => sseResponse(SSE_BASIC))
+  await makeLoader()({ ...BASIC_ARGS, model: "glm", messages })
+  const sent = JSON.parse(calls[0].init.body).input.input
+  assert.ok(sent.includes("第0段:") && sent.includes("第13段:"))
+  assert.ok(sent.length > 280_000)
 })
 
 // ── 响应分流 ─────────────────────────────────────────────────────────

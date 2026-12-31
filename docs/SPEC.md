@@ -1,4 +1,4 @@
-> 这是上游项目 magpie-orcaterm 0.8.6 的协议笔记原文（MIT，cat-clash）。模型表、倍率和名称已过时，以 `src/context.mjs` 为准
+> 这是上游项目 magpie-orcaterm 0.8.6 的协议笔记原文（MIT，cat-clash）。模型表、倍率、名称、上下文和裁剪规则已过时，以 `src/context.mjs` 为准
 
 # SPEC — magpie-orcaterm（反代 OrcaTerm AI）
 

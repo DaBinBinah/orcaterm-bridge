@@ -15,16 +15,16 @@ import { randomUUID } from "node:crypto"
 
 import {
   DEFAULT_MODEL,
-  KEEP_RECENT_MESSAGES,
   MAX_TOKENS_CAP,
-  TRIM_TARGET_CHARS,
-  TRIM_THRESHOLD_CHARS,
+  TRIM_OVERRIDE,
   VISION_MODEL_IDS,
   canonicalModelId,
+  maxInputTokens,
   modelSpecs,
   newConversationId,
   requestWantsThinking,
 } from "./context.mjs"
+import { estimateTokens } from "./wire.mjs"
 
 /** 上游对 `input.input` 提示词的首尾标记：不清不楚的拼接会让模型把人设当成用户发言。 */
 const SYSTEM_OPEN = "[system instructions, higher priority than the conversation]"
@@ -107,11 +107,6 @@ function textOf(content) {
   return String(content)
 }
 
-/** 一条 message 的字符量：只算正文，不算结构开销（估算口径，用于裁剪判定）。 */
-function charsOf(message) {
-  return textOf(message?.content).length
-}
-
 function isSystemRole(message) {
   const role = message?.role
   return role === "system" || role === "developer"
@@ -134,48 +129,39 @@ export function extractSystem(messages) {
 }
 
 /**
- * 历史裁剪：超过 `limitChars`（默认 20 万字符）就从**最老**的非 system 消息开始丢，
- * 一直丢到 `targetChars`（默认 10 万）以下并且不超过 `keepTurns` 条。
+ * 历史裁剪：总量超过 `limit` 就从**最老**的非 system 消息开始丢，丢到 `target` 以下。
  *
- * 为什么要裁到 10 万而不是刚好 20 万：裁剪本身有代价（丢上下文），刚好卡在阈值上会让
- * 之后每个请求都重新裁一次、每次都丢掉一点点。一次裁一半，能撑很久。
+ * 为什么默认裁到一半而不是刚好卡线：刚好卡线会让之后每个请求都重新裁一次。
  * 为什么 system 永不丢：那是人设与约束，丢了会让模型行为直接跑偏。
  * 为什么最后一条永不丢：那是用户这一轮的问题。
  *
- * @returns {{ messages: any[], trimmed: boolean, dropped: number, beforeChars: number, afterChars: number }}
+ * `measure` 决定按什么算，默认估算 token。`limit` 为 0 = 不裁。
+ *
+ * @returns {{ messages: any[], trimmed: boolean, dropped: number, before: number, after: number }}
  */
-export function trimTranscript(
-  messages,
-  { limitChars = TRIM_THRESHOLD_CHARS, keepTurns = KEEP_RECENT_MESSAGES, targetChars = TRIM_TARGET_CHARS } = {},
-) {
+export function trimTranscript(messages, { limit = 0, target = Math.floor(limit / 2), measure = estimateTokens } = {}) {
   const list = Array.isArray(messages) ? messages : []
-  const beforeChars = list.reduce((n, m) => n + charsOf(m), 0)
-  if (beforeChars <= limitChars) {
-    return { messages: list, trimmed: false, dropped: 0, beforeChars, afterChars: beforeChars }
-  }
+  const sizes = list.map((m) => measure(textOf(m?.content)))
+  const before = sizes.reduce((n, size) => n + size, 0)
+  if (!limit || before <= limit) return { messages: list, trimmed: false, dropped: 0, before, after: before }
 
-  const kept = list.slice()
-  /** 非 system 的条数：`keepTurns` 按「条」算（一条 = transcript 里一行）。 */
-  let turns = kept.reduce((n, m) => n + (isSystemRole(m) ? 0 : 1), 0)
-  let afterChars = beforeChars
-  let dropped = 0
-
-  while (turns > 1 && (afterChars > targetChars || turns > keepTurns)) {
-    const idx = kept.findIndex((m) => !isSystemRole(m))
-    if (idx < 0) break
-    afterChars -= charsOf(kept[idx])
-    kept.splice(idx, 1)
+  let turns = list.filter((m) => !isSystemRole(m)).length
+  let after = before
+  const kept = list.filter((m, i) => {
+    if (isSystemRole(m) || turns <= 1 || after <= target) return true
+    after -= sizes[i]
     turns -= 1
-    dropped += 1
-  }
+    return false
+  })
+  const dropped = list.length - kept.length
+  return { messages: kept, trimmed: dropped > 0, dropped, before, after }
+}
 
-  return {
-    messages: kept,
-    trimmed: dropped > 0,
-    dropped,
-    beforeChars,
-    afterChars: Math.max(0, afterChars),
-  }
+/** 按模型的官方最大输入裁剪；用户设了 ORCATERM_TRIM_CHARS 就改按字符数裁。 */
+export function trimForModel(messages, model, override = TRIM_OVERRIDE) {
+  return override
+    ? trimTranscript(messages, { limit: override, measure: (text) => text.length })
+    : trimTranscript(messages, { limit: maxInputTokens(model) })
 }
 
 const IMAGE_EXTS = {
@@ -334,8 +320,7 @@ export function clampMaxTokens(value) {
  *   而 `JSON.stringify` 正是 loader 发给上游的那一步 —— 不可枚举就不会多发一份。
  */
 export function toUpstreamBody(body, { conversationId, userId } = {}) {
-  const rawMessages = Array.isArray(body?.messages) ? body.messages : []
-  const { messages } = trimTranscript(rawMessages)
+  const messages = Array.isArray(body?.messages) ? body.messages : [] // 裁剪已在 prepareChat 做过
 
   const systemText = extractSystem(messages)
   const files = toInputFiles(messages)

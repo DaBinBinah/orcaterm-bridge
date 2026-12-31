@@ -17,14 +17,13 @@ import assert from "node:assert/strict"
 
 import {
   MAX_TOKENS_CAP,
-  TRIM_TARGET_CHARS,
-  TRIM_THRESHOLD_CHARS,
 } from "../src/context.mjs"
 import {
   clampMaxTokens,
   extractSystem,
   toInputFiles,
   toUpstreamBody,
+  trimForModel,
   trimTranscript,
 } from "../src/body.mjs"
 
@@ -334,63 +333,64 @@ test("toUpstreamBody：图片进 input.files，setting.multimodal 跟着变", ()
   assert.equal(body.input.input.includes("base64,WWWW"), false, "base64 绝不能灌进提示词")
 })
 
+const chars = (text) => text.length
+
 test("trimTranscript：未超阈值原样返回（不复制、不改统计）", () => {
   const messages = [
     { role: "system", content: "s" },
     { role: "user", content: "u" },
   ]
-  const out = trimTranscript(messages)
+  const out = trimTranscript(messages, { limit: 10, measure: chars })
   assert.equal(out.trimmed, false)
   assert.equal(out.dropped, 0)
-  assert.equal(out.beforeChars, 2)
-  assert.equal(out.afterChars, 2)
+  assert.equal(out.before, 2)
+  assert.equal(out.after, 2)
   assert.equal(out.messages, messages, "没裁剪时不该重建数组")
+  assert.equal(trimTranscript(messages).messages, messages, "没给 limit 就不裁")
 })
 
-test("trimTranscript：200k 触发 → 裁到 100k，丢最老，保 system 与最后一条", () => {
+test("trimTranscript：超过上限 → 裁到一半，丢最老，保 system 与最后一条", () => {
   const big = "x".repeat(20_000)
   const messages = [
     { role: "system", content: "常驻人设" },
     ...Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `${i}:${big}` })),
   ]
-  const out = trimTranscript(messages)
+  const out = trimTranscript(messages, { limit: 200_000, measure: chars })
 
   assert.equal(out.trimmed, true)
-  assert.ok(out.beforeChars > TRIM_THRESHOLD_CHARS)
-  assert.ok(out.afterChars <= TRIM_TARGET_CHARS, `裁到目标以内，实际 ${out.afterChars}`)
-  assert.ok(out.dropped > 0)
+  assert.ok(out.before > 200_000)
+  assert.ok(out.after <= 100_000, `裁到目标以内，实际 ${out.after}`)
   assert.equal(out.messages[0].role, "system", "system 永不丢")
-  assert.equal(out.messages.at(-1), messages.at(-1), "最后一条（这一轮的提问）永不丢")
   const kept = out.messages.filter((m) => m.role !== "system")
-  assert.ok(kept.length <= 8, "最多留最近 8 条")
+  assert.equal(kept.length, 4, "只丢到够用为止，不多丢")
   assert.deepEqual(kept, messages.slice(-kept.length), "留下的必须是原数组尾部：丢的是最老的那些")
   assert.equal(out.dropped, messages.length - out.messages.length)
-  assert.equal(
-    out.afterChars,
-    out.messages.reduce((n, m) => n + String(m.content).length, 0),
-    "afterChars 必须和真正留下的内容一致",
-  )
-})
-
-test("trimTranscript：keepTurns 是「最近几条」的硬上限", () => {
-  const big = "y".repeat(50_000)
-  const messages = Array.from({ length: 6 }, (_, i) => ({
-    role: i % 2 ? "assistant" : "user",
-    content: `${i}:${big}`,
-  }))
-  const out = trimTranscript(messages, { keepTurns: 2 })
-  assert.ok(out.messages.length <= 2, `keepTurns=2，实际留了 ${out.messages.length} 条`)
-  assert.deepEqual(out.messages, messages.slice(-out.messages.length))
-  assert.equal(out.dropped, messages.length - out.messages.length)
-  assert.ok(out.afterChars <= TRIM_TARGET_CHARS)
+  assert.equal(out.after, out.messages.reduce((n, m) => n + m.content.length, 0), "after 必须和真正留下的一致")
 })
 
 test("trimTranscript：单条巨长消息不会被丢（那是唯一的一轮）", () => {
   const messages = [{ role: "user", content: "z".repeat(300_000) }]
-  const out = trimTranscript(messages)
+  const out = trimTranscript(messages, { limit: 200_000, measure: chars })
   assert.equal(out.messages.length, 1)
   assert.equal(out.dropped, 0)
   assert.equal(out.trimmed, false)
+})
+
+test("trimForModel：按各模型的官方最大输入裁，1M 模型不再在 20 万字处丢内容", () => {
+  // 10 条，每条 9 万汉字 ≈ 共 90 万 token
+  const messages = Array.from({ length: 10 }, () => ({ role: "user", content: "汉".repeat(90_000) }))
+  for (const model of ["TokenPlan/deepseek-v4-pro", "TokenPlan/glm-5.3", "TokenPlan/kimi-k3", "Hunyuan3/hy4"]) {
+    assert.equal(trimForModel(messages, model, 0).dropped, 0, model)
+  }
+  const hy3 = trimForModel(messages, "Hunyuan3/hy3", 0)
+  assert.ok(hy3.dropped > 0 && hy3.after <= 96_000, "Hy3 最大输入 192k，要裁到一半")
+  // Hy4 最大输入 960k，DeepSeek 1M：98 万 token 正好分出两者
+  const longer = [...messages, { role: "user", content: "汉".repeat(80_000) }]
+  assert.ok(trimForModel(longer, "Hunyuan3/hy4", 0).dropped > 0)
+  assert.equal(trimForModel(longer, "TokenPlan/deepseek-v4-pro", 0).dropped, 0)
+  // 不认识的模型不裁；ORCATERM_TRIM_CHARS 对所有模型优先
+  assert.equal(trimForModel(messages, "TokenPlan/unknown", 0).dropped, 0)
+  assert.ok(trimForModel(messages, "TokenPlan/deepseek-v4-pro", 200_000).after <= 100_000)
 })
 
 test("clampMaxTokens：超过 8096 夹紧，没要求就不编一个", () => {
