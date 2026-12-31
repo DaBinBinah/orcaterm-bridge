@@ -212,6 +212,17 @@ test("loader：按模型最大输入裁最老轮次，1M 模型的长对话整�
   assert.ok(sent.length > 280_000)
 })
 
+test("loader：两种登录发对话都带 x-product，否则积分不会记到 OrcaTerm 名下", async () => {
+  for (const creds of [
+    { access: "eyJhbGciOiJIUzI1NiJ9.cGF5bG9hZA.c2ln", metadata: { kind: "oauth" } },
+    { access: "uin=o1; skey=s1", metadata: { kind: "cookie", uin: "o1", skey: "s1" } },
+  ]) {
+    const calls = mockFetch(() => sseResponse(SSE_BASIC))
+    await makeLoader(creds)(BASIC_ARGS)
+    assert.equal(calls[0].init.headers["x-product"], "orcaterm", creds.metadata.kind)
+  }
+})
+
 // ── 响应分流 ─────────────────────────────────────────────────────────
 
 test("loader：HTTP 200 + {\"code\":429} → 429 + Retry-After（宿主靠它换号）", async () => {

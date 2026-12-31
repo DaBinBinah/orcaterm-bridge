@@ -618,8 +618,8 @@ async function handleChat(args, creds, state) {
     // x-seqid 是**本次请求**的 id（不是会话 id），与 input.id 同一个值
     "x-seqid": upstream.input.id,
     ...authHeaders(cred),
-    // oauth 链路（JWT）要带 x-product，上游据此识别产品线；cookie 链路不需要
-    ...(cred.kind === "oauth" ? { "x-product": "orcaterm" } : {}),
+    // 官网两种登录都带这个标记，积分也按产品记账；漏了它对话能通，但不会计入 OrcaTerm 的 AI 积分
+    "x-product": "orcaterm",
   }
 
   // 节流：同账号最小间隔 6000ms（10 次/分钟）。minIntervalMs=0 时整段跳过（测试/压测用）

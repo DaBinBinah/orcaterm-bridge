@@ -147,6 +147,12 @@ test("parseQuota：已用 = 输入 + 输出，保留两位小数，用超了剩�
   assert.equal(parseQuota({ code: 200, data: { usedInput: 13, limitTotal: 10 } }).remaining, 0, "data 也可能不是数组")
 })
 
+test("parseQuota：本期结束时间按北京时间换算成重置时间，格式不对就不显示", () => {
+  const at = (cycleEndTime) => parseQuota(quota({ usedInput: 0, usedOutput: 0, limitTotal: 3000, cycleEndTime })).resetsAt
+  assert.equal(at("2027-01-10 23:59:59"), "2027-01-10T15:59:59.000Z")
+  for (const bad of [undefined, null, "", "soon"]) assert.equal(at(bad), undefined)
+})
+
 test("parseQuota：没有总数或接口报错 → null，不编数字", () => {
   for (const bad of [null, {}, quota({ usedInput: 1 }), quota({ limitTotal: "abc" }), quota({ limitTotal: 9 }, 500), { code: 200, data: [] }]) {
     assert.equal(parseQuota(bad), null)

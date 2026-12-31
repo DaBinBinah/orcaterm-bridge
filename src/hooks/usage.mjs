@@ -3,6 +3,7 @@
 // 上游：`POST https://lightai.cloud.tencent.com/quota/getQuota`，body `{"agentId":["orcaterm"]}`。
 // 这是 OrcaTerm 官网自己显示积分用的接口（2026-12-31 对照官网前端 orcaterm_app.js）：
 //   已用 = usedInput + usedOutput，总数 = limitTotal，成功时 code 为 0 或 200。
+//   本期结束 = cycleEndTime，形如 "2027-01-10 23:59:59"，北京时间，不带时区。
 // 和对话接口同一个域名、同一套鉴权（微信扫码用 Bearer，控制台登录用 cookie）。
 //
 // ⚠ 不要换回 DescribeUserBillingStatus：那是套餐账单，里面的 quotaUsed 不随 AI 对话变化，
@@ -28,7 +29,7 @@ const round2 = (n) => Math.round(n * 100) / 100
 /**
  * getQuota 响应 → magpie 的额度窗口；读不出总数就返回 null（宁可空，也不显示编出来的数）。
  *
- * @returns {{name: string, used: number, remaining: number, limit: number, unit: string} | null}
+ * @returns {{name: string, used: number, remaining: number, limit: number, unit: string, resetsAt?: string} | null}
  */
 export function parseQuota(payload) {
   if (!payload || payload.error || ![0, 200].includes(Number(payload.code ?? NaN))) return null
@@ -36,7 +37,15 @@ export function parseQuota(payload) {
   if (typeof data?.limitTotal !== "number" || !Number.isFinite(data.limitTotal)) return null
   const used = round2((Number(data.usedInput) || 0) + (Number(data.usedOutput) || 0))
   const limit = round2(data.limitTotal)
-  return { name: QUOTA_NAME, used, remaining: Math.max(0, round2(limit - used)), limit, unit: "积分" }
+  const resetAt = Date.parse(`${String(data.cycleEndTime ?? "").replace(" ", "T")}+08:00`)
+  return {
+    name: QUOTA_NAME,
+    used,
+    remaining: Math.max(0, round2(limit - used)),
+    limit,
+    unit: "积分",
+    ...(Number.isFinite(resetAt) ? { resetsAt: new Date(resetAt).toISOString() } : {}),
+  }
 }
 
 /** 钩子的入参可能是 creds 本身，也可能是 `getAuth()`（两种调用方式都见过） */
