@@ -182,7 +182,7 @@ test("modelsHook：未登录也返回 11 个模型，且是 Model 形状（toolc
   assert.equal(Object.keys(models).length, modelSpecs().length)
   const one = models[modelSpecs().find((s) => s.name === "GLM-5.3").displayName]
   assert.equal(one.api.id, "TokenPlan/glm-5.3")
-  assert.equal(one.capabilities.toolcall, false)
+  assert.equal(one.capabilities.toolcall, true)
   assert.equal(one.tool_call, undefined)
   assert.equal(typeof one.capabilities.input, "object")
 })

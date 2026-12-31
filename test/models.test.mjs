@@ -112,12 +112,12 @@ test("常量：对话 URL 必须带全参数（csrfCode 空值也要带）", () 
   assert.equal(MIN_REQUEST_INTERVAL_MS, 6000, "10 次/分钟 → 6000ms")
 })
 
-test("工具能力：两种 models 形状都明确声明 false，且不存在工具桥", () => {
+test("工具能力：两种 models 形状都声明 true，否则客户端不会把工具发过来", () => {
   for (const model of Object.values(staticModels())) {
-    assert.equal(model.tool_call, false)
+    assert.equal(model.tool_call, true)
   }
   for (const model of Object.values(providerModels())) {
-    assert.equal(model.capabilities.toolcall, false)
+    assert.equal(model.capabilities.toolcall, true)
   }
 })
 
@@ -214,7 +214,7 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
     assert.equal(m.rate, spec.rate)
     assert.equal(m.apiId, id, "apiId 才是发给上游的 wire id")
     assert.equal(m.reasoning, thinking)
-    assert.equal(m.tool_call, false, "config 形状用 tool_call（下划线）")
+    assert.equal(m.tool_call, true, "config 形状用 tool_call（下划线）")
     // 收图能力按白名单：只有实测能读图的模型才 true（见 context.mjs 的 VISION_MODEL_IDS）
     const vision = VISION_MODEL_IDS.has(id)
     assert.equal(m.attachment, vision, `${name} 的 attachment`)
@@ -248,7 +248,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
     assert.equal(m.capabilities.reasoning, thinking)
     const canSee = VISION_MODEL_IDS.has(id)
     assert.equal(m.capabilities.attachment, canSee, `${name} 的 attachment`)
-    assert.equal(m.capabilities.toolcall, false, "provider 形状用 toolcall（无下划线）；上游不执行工具")
+    assert.equal(m.capabilities.toolcall, true, "provider 形状用 toolcall（无下划线）")
     assert.deepEqual(m.capabilities.input, {
       text: true,
       image: canSee,
@@ -285,8 +285,8 @@ test("两套 models 形状互不干扰（每次调用都是新对象）", () => 
 
   const b = providerModels()
   const hy3 = modelSpecs().find((s) => s.name === "Hy3").displayName
-  b[hy3].capabilities.toolcall = true
-  assert.equal(providerModels()[hy3].capabilities.toolcall, false)
+  b[hy3].capabilities.toolcall = false
+  assert.equal(providerModels()[hy3].capabilities.toolcall, true)
 })
 
 test("package.json 的 magpie 元数据与源码一致", () => {

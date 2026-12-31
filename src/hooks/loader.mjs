@@ -63,6 +63,8 @@ import {
   requestWantsThinking,
 } from "../context.mjs"
 import { toUpstreamBody, trimForModel } from "../body.mjs"
+import { withHeartbeat } from "../heartbeat.mjs"
+import { clientTools } from "../tools.mjs"
 import { collectCompletion, completionToSse, detectAction, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
@@ -190,19 +192,13 @@ export function prepareChat(args = {}) {
   const { messages, dropped } = trimForModel(body.messages, model)
   if (dropped > 0) body.messages = messages
 
-  // 本 provider 不声明工具能力：客户端即使发来 tools/tool_choice 也不注入、
-  // 不伪装成 native tool，更不把文本标记翻译成 tool_calls。
-  delete body.tools
-  delete body.tool_choice
-  delete body.functions
-  delete body.function_call
-
   return {
     model,
     body,
     dropped,
     ignoredParams: ignoredKeys,
-    promptTokens: estimateTokens(JSON.stringify(body.messages ?? [])),
+    tools: clientTools(body),
+    promptTokens: estimateTokens(JSON.stringify(body.messages ?? []) + JSON.stringify(body.tools ?? [])),
     thinkingRequested: requestWantsThinking(body),
     stream: body.stream === true || body.stream === "true",
     includeUsage: body?.stream_options?.include_usage === true,
@@ -735,6 +731,7 @@ async function handleChat(args, creds, state) {
     headers: action ? { "x-orcaterm-action": action } : {},
   })
 
+  const retries = Number(body.__retryCount) || 0
   let completion
   try {
     completion = await collectCompletion(upstreamResponse, {
@@ -742,28 +739,24 @@ async function handleChat(args, creds, state) {
       includeUsage: prepared.includeUsage,
       includeReasoning: prepared.thinkingRequested,
       promptTokens: prepared.promptTokens,
+      tools: prepared.tools,
+      onToolProblem: retries < 2,
     })
   } catch (err) {
     if (signal?.aborted) return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
-    if (err?.code === "reasoning_only") {
-      const retries = Number(body.__retryCount) || 0
-      if (retries < 2) {
-        return handleChat(
-          {
-            ...body,
-            __retryCount: retries + 1,
-            messages: [
-              ...(Array.isArray(body.messages) ? body.messages : []),
-              {
-                role: "user",
-                content: "请只给出最终答复，不要输出思考过程、分析或“我需要/让我先”等过程文字。",
-              },
-            ],
-          },
-          creds,
-          state,
-        )
-      }
+    const correction =
+      err?.code === "bad_tool_call"
+        ? `Your last reply could not be run: ${err.problem}. Only the tools under [client tools] exist: ${prepared.tools.map((t) => t.name).join(", ")}. ` +
+          "Continue the task now: either call one of them in the exact JSON format, or answer in plain text."
+        : err?.code === "reasoning_only"
+          ? prepared.tools.length
+            ? "Your last reply had no answer. Continue now: either call one client tool in the exact JSON format, or answer in plain text."
+            : "请只给出最终答复，不要输出思考过程、分析或“我需要/让我先”等过程文字。"
+          : ""
+    if (correction && retries < 2) {
+      debugLog(`retry ${retries + 1} code=${err.code} problem=${String(err.problem ?? "").slice(0, 120)}`)
+      const messages = [...(Array.isArray(body.messages) ? body.messages : []), { role: "user", content: correction }]
+      return handleChat({ ...body, __retryCount: retries + 1, messages }, creds, state)
     }
     // collectCompletion 在「空流 / 只有结束标记 / 流里 [ERROR]」时会带 statusCode 抛出来，
     // 那就是归一后的上游错误：按分流表走，别一律压成 502 把 401/429 的信息丢掉。
@@ -889,7 +882,13 @@ export function loaderHook(input = {}, options = {}) {
       baseURL: BASE_V1,
       apiKey: "orcaterm-bridge",
       // target 被忽略：本插件只有一个出口（CHAT_URL，见 context.mjs）
-      fetch: (target, init) => chatFetch(parseInitBody(init?.body), init?.signal ?? target?.signal),
+      fetch: (target, init) => {
+        const reqBody = parseInitBody(init?.body)
+        const signal = init?.signal ?? target?.signal
+        const streaming = reqBody?.stream === true || reqBody?.stream === "true"
+        if (!streaming) return chatFetch(reqBody, signal)
+        return withHeartbeat((linked) => chatFetch(reqBody, linked), { signal, model: reqBody.model, ...options.heartbeat })
+      },
     }
   }
 }

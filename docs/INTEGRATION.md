@@ -62,15 +62,18 @@ POST https://lightai.cloud.tencent.com/assistant/chat?name=orcaterm&mode=0&csrfC
 X-OrcaTerm-Action: ask | review | done
 ```
 
-### 1.5 工具桥接：明确不采用 —— 来自 `bridge` 的反面结论
+### 1.5 工具桥接（0.2.0 起采用，做法来自 `dsh`）
 
-早期版本曾把客户端 `Bash` / `WebFetch` 映射到上游原生工具名，但上游请求体的
-`user.setting.tools` / `approvedTools` 始终为空，响应也没有被翻译成 OpenAI
-`tool_calls`。这条链路既不会真正执行工具，又会让客户端误以为模型有工具能力。
+早期版本把客户端工具映射到上游原生工具名，既不会执行也没有翻译成 `tool_calls`，所以删掉过。
+现在换了路子，已用真实账号跑通「读文件 → 改文件 → 跑测试」：
 
-0.5.1 起删除整个工具桥：`tool_call` / `toolcall` 均为 `false`，`tools` /
-`tool_choice` 不注入，`action:"review"` 只转成可读说明。若将来要做本机工具，
-应另做插件内部 agent 执行循环，而不是恢复这条半截桥。
+- 清单写进 `emphasisPrompt`，`user.setting.tools` / `approvedTools` 仍然为空（`src/tools.mjs`）
+- 让模型回 `{"action":"review","tool":{"type":"ui","uiServer":"client-tools","name":…,"args":{…}}}`。
+  必须是 `ui`：写成 `mcp` 上游会自己去执行
+- 插件把它转成标准 `tool_calls`，由客户端执行；结果在下一次请求里写成 `[result of tool NAME]`
+- 工具不存在、JSON 写坏：带着原因重试，最多两次
+- 调用一写完整就断开上游：`deepseek-v4-pro` 写完后不停，会把同一个调用再写一遍
+- 流式请求 10 秒没答完就先开流，每 10 秒发一个空增量（`src/heartbeat.mjs`），否则写长文件时客户端会超时断开
 
 ### 1.6 上下文裁剪的具体数值 —— 来自 `dsh`
 

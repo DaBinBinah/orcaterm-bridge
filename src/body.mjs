@@ -5,7 +5,7 @@
 //   · system/developer → 服务端高优先级槽位 `input.emphasisPrompt`（真正生效的地方）
 //                        + `input.input` 前缀（仅 emphasisPrompt 为空时兜底）
 //   · 历史            → 纯文本 transcript 写进 `input.input`（historyMessages 恒空）
-//   · 工具调用/结果    → 忽略（本 provider 不声明 tool_call / toolcall）
+//   · 工具清单         → emphasisPrompt；工具调用/结果 → transcript（见 tools.mjs）
 //
 // ⚠ `input.id` 必须是 uuid v4：用 `in-`+hex 会被上游判 `Invalid inputId`。
 // ⚠ `historyMessages` 恒空：那个字段的条目类型在 `type` 而不是 `role`，填错上游在它自己
@@ -24,6 +24,7 @@ import {
   newConversationId,
   requestWantsThinking,
 } from "./context.mjs"
+import { callEnvelope, clientTools, toolPrompt } from "./tools.mjs"
 import { estimateTokens } from "./wire.mjs"
 
 /** 上游对 `input.input` 提示词的首尾标记：不清不楚的拼接会让模型把人设当成用户发言。 */
@@ -105,6 +106,16 @@ function textOf(content) {
   }
   if (content == null) return ""
   return String(content)
+}
+
+/** 历史里的工具参数是 JSON 字符串；解析不了就原样当文本留着 */
+function parseArgs(raw) {
+  if (typeof raw !== "string") return raw
+  try {
+    return JSON.parse(raw || "{}")
+  } catch {
+    return raw
+  }
 }
 
 function isSystemRole(message) {
@@ -327,17 +338,28 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
 
   /** transcript 轮次：`role` 决定它印成 `user:` 还是 `assistant:`，`kind` 只用来判断输入落点。 */
   const turns = []
+  /** tool_call_id → 工具名：结果消息里通常只有 id */
+  const toolNames = new Map()
   for (const message of messages) {
     const role = message?.role ?? "user"
     if (isSystemRole(message)) continue
 
-    // 本 provider 不声明 tool_call / toolcall：工具历史不参与上游协议。
-    // 直接客户端仍可能塞进来，这里忽略而不是伪装成可执行工具。
-    if (role === "tool") continue
+    // 工具结果：客户端已经执行完，原样交给模型
+    if (role === "tool") {
+      const name = message?.name || toolNames.get(message?.tool_call_id) || "tool"
+      const content = scrubMarkers(textOf(message?.content)) || "(empty)"
+      turns.push({ role: "user", kind: "tool", content: `[result of tool ${name}]\n${content}` })
+      continue
+    }
 
     if (role === "assistant") {
       const text = textOf(message?.content).trim()
       if (text) turns.push({ role: "assistant", kind: "assistant", content: text })
+      for (const { id, function: fn } of message?.tool_calls ?? []) {
+        if (!fn?.name) continue
+        toolNames.set(id, fn.name)
+        turns.push({ role: "assistant", kind: "assistant", content: callEnvelope(fn.name, parseArgs(fn.arguments)) })
+      }
       continue
     }
 
@@ -376,7 +398,9 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
   // 两处同时放会让上游看到两份 system，长会话里尤其容易干扰。
   const systemPrefix = systemText ? `${SYSTEM_OPEN}\n${systemText}\n${SYSTEM_CLOSE}\n\n` : ""
 
-  const emphasisPrompt = String(systemText ?? "").trim()
+  const emphasisPrompt = [String(systemText ?? "").trim(), toolPrompt(clientTools(body), body?.tool_choice)]
+    .filter(Boolean)
+    .join("\n\n")
   let content = (emphasisPrompt ? "" : systemPrefix) + transcriptPrefix + scrubMarkers(inputText ?? "")
   if (!content.trim()) {
     content = !emphasisPrompt && systemPrefix ? `${systemPrefix}${NO_INPUT_NOTE}` : NO_INPUT_NOTE

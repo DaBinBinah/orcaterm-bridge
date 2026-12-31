@@ -248,7 +248,7 @@ export function staticModels() {
       deprecated: Boolean(spec.deprecated),
       attachment: vision,
       modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
-      tool_call: false,
+      tool_call: true,
       reasoning: spec.thinking,
       // output 用上游硬上限：声明 32000 会让客户端以为可以要更多，实际会被夹到 8096
       limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
@@ -264,8 +264,7 @@ export function staticModels() {
  *     （只写 `text: true` = 对图片/音频/视频「没表态」，magpie 会去 models.dev 投票）
  *   · `api.id` 必须是 wire id：漏了它 magpie 会把展示名当下标当模型 id 发上游
  *
- * 本 provider 全部 `toolcall: false`：上游**不执行**客户端工具，只回 `action:"review"`。
- * 插件不提供工具桥；声明 true 会让客户端把工具调用发出去然后等不到结果。
+ * 本 provider 全部 `toolcall: true`：上游不收 tools 字段，由 tools.mjs 转换，客户端自己执行。
  */
 export function providerModels() {
   /** @type {Record<string, object>} */
@@ -286,7 +285,7 @@ export function providerModels() {
       capabilities: {
         reasoning: spec.thinking,
         attachment: vision,
-        toolcall: false,
+        toolcall: true,
         input: { text: true, image: vision, audio: false, video: false, pdf: false },
         output: { text: true, image: false, audio: false, video: false, pdf: false },
       },

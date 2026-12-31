@@ -375,23 +375,6 @@ test("loader：上游给 x-orcaterm-action 时透出给客户端（区分追问�
   await res.text() // 把流读干，避免悬挂
 })
 
-test("loader：客户端发 tools 也不注入提示词、不返回工具桥头", async () => {
-  mockFetch(() => sseResponse(SSE_BASIC))
-
-  const res = await makeLoader()({
-    ...BASIC_ARGS,
-    tools: [
-      { type: "function", function: { name: "Bash" } },
-      { type: "function", function: { name: "Read" } },
-    ],
-  })
-
-  assert.equal(res.headers.get("x-orcaterm-bridge"), null)
-  assert.equal(res.headers.get("x-orcaterm-unsupported-tools"), null)
-  const body = await res.text()
-  assert.equal(body.includes("execute_command"), false)
-})
-
 test("loader：被忽略的 OpenAI 参数列在 x-orcaterm-ignored-params", async () => {
   mockFetch(() => sseResponse(SSE_BASIC))
   const res = await makeLoader()({ ...BASIC_ARGS, temperature: 0.2, top_p: 0.9 })

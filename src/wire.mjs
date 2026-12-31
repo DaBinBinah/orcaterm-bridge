@@ -26,6 +26,7 @@ import {
   stripAnswerEnvelope,
   trailingEnvelopeStart,
 } from "./envelope.mjs"
+import { findToolCall } from "./tools.mjs"
 
 /** 只在开头读这么多字符用于判断「这是不是 SSE」。够看出 HTML/JSON，又不会拖慢首字节。 */
 const HEAD_SNIFF_LIMIT = 4096
@@ -314,6 +315,7 @@ async function readUpstream(upstreamBody, onFrame, control) {
       const { lines, rest } = takeLines(buf)
       buf = rest
       for (const line of lines) absorb(line)
+      if (control?.cancelled) return { frames, cancelled: true }
     }
     // 冲掉 TextDecoder 里剩余的多字节尾巴
     buf += decoder.decode()
@@ -624,19 +626,37 @@ export function translateSse(
  */
 export async function collectCompletion(
   upstreamBody,
-  { model, includeUsage = false, includeReasoning = false, promptTokens = 0, onAction } = {},
+  { model, includeUsage = false, includeReasoning = false, promptTokens = 0, onAction, tools = [], onToolProblem = false } = {},
 ) {
   const modelName = String(model ?? "").trim() || DEFAULT_MODEL
   const state = { sentContent: "", sentReasoning: "" }
 
   notifyAction(upstreamBody, onAction)
-  await readUpstream(upstreamBody, (obj) => {
-    parseDelta(obj, state) // 累积发生在 state 上
-  })
+  // 工具调用一写完整就收工并断开上游：实测 deepseek-v4-pro 写完一个调用后不停，会把同一个调用再写一遍，
+  // 等它自己结束既慢又白扣积分
+  const control = { cancelled: false }
+  await readUpstream(
+    upstreamBody,
+    (obj) => {
+      const delta = parseDelta(obj, state) // 累积发生在 state 上
+      if (!tools.length || !delta.content?.includes("}")) return
+      const call = findToolCall(state.latestFull ?? state.sentContent, tools)
+      if (call && !call.partial) control.cancelled = true
+    },
+    control,
+  )
 
   // fullContent 改写前缀时，流式无法回撤；非流式用 latestFull 拿最终全文。
   let content = state.latestFull ?? state.sentContent
   let reasoning = state.sentReasoning
+  const found = tools.length ? findToolCall(content, tools) : null
+  // 调用写坏了或调了不存在的工具：抛给 loader 纠正重试，用完次数才落到下面当普通文字处理
+  if (found?.problem && onToolProblem) throw Object.assign(emptyFailure(found.problem, "bad_tool_call"), { problem: found.problem })
+  if (found?.call) {
+    const message = { role: "assistant", content: found.text || null, tool_calls: [found.call] }
+    if (reasoning && includeReasoning) message.reasoning_content = reasoning
+    return finish(message, "tool_calls", found.text + found.call.function.arguments)
+  }
   // 上游常把答案包进自己的动作信封：
   //   {"action":"completion","taskCompletion":"…"}       ← 直接答案
   //   {"action":"ask","question":"…","options":[…]}}     ← 任务型请求的反问（无 taskCompletion）
@@ -672,21 +692,25 @@ export async function collectCompletion(
   const message = { role: "assistant", content }
   if (reasoning && includeReasoning) message.reasoning_content = reasoning
 
-  const completion = {
-    id: `chatcmpl-${randomUUID()}`,
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model: modelName,
-    choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }],
-    // 把上游的 action 一起带给 loader：loader 据此设置 X-OrcaTerm-Action，
-    // 客户端才知道这是「反问（ask）」还是「最终答案（completion）」
-    ...(parsed?.action ? { action: parsed.action } : {}),
+  // 把上游的 action 一起带给 loader：loader 据此设置 X-OrcaTerm-Action，
+  // 客户端才知道这是「反问（ask）」还是「最终答案（completion）」
+  return finish(message, "stop", content, parsed?.action)
+
+  function finish(message, finishReason, billed, action) {
+    const completion = {
+      id: `chatcmpl-${randomUUID()}`,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: modelName,
+      choices: [{ index: 0, message, finish_reason: finishReason, logprobs: null }],
+      ...(action ? { action } : {}),
+    }
+    if (includeUsage) {
+      const tokens = estimateTokens(billed)
+      completion.usage = { prompt_tokens: promptTokens, completion_tokens: tokens, total_tokens: promptTokens + tokens }
+    }
+    return completion
   }
-  if (includeUsage) {
-    const tokens = estimateTokens(content)
-    completion.usage = { prompt_tokens: promptTokens, completion_tokens: tokens, total_tokens: promptTokens + tokens }
-  }
-  return completion
 }
 
 /** 把已经聚合好的 chat.completion 转成 OpenAI SSE 文本流。 */
@@ -712,7 +736,8 @@ export function completionToSse(completion, { includeUsage = false } = {}) {
   let out = frame({ role: "assistant", content: "" })
   if (reasoning) out += frame({ reasoning_content: reasoning })
   if (content) out += frame({ content })
-  out += frame({}, "stop", action ? { action } : {})
+  if (message.tool_calls) out += frame({ tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })) })
+  out += frame({}, message.tool_calls ? "tool_calls" : "stop", action ? { action } : {})
   if (includeUsage && completion?.usage && typeof completion.usage === "object") {
     out += `data: ${JSON.stringify({
       id,

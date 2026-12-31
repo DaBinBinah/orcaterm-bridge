@@ -102,15 +102,6 @@ test("system 只进 emphasisPrompt（真槽位），不再重复写进 input.inp
   assert.ok(body.input.input.endsWith("看下磁盘"))
 })
 
-test("工具提示词已删除：toolPrompt 参数不再进入 emphasisPrompt", () => {
-  const body = toUpstreamBody(
-    { messages: [{ role: "system", content: "你是代理" }, { role: "user", content: "跑一下" }] },
-    { toolPrompt: "可用工具：execute_command / fetch" },
-  )
-  assert.equal(body.emphasisPrompt, "你是代理")
-  assert.equal(body.emphasisPrompt.includes("execute_command"), false)
-})
-
 test("历史写成 transcript；最后一条 user 才是这一轮的提问", () => {
   const body = toUpstreamBody({
     model: "glm",
@@ -142,22 +133,23 @@ test("聊天重放：最后一条 assistant 不是提问，不塞进 input.input
   assert.equal(body.input.input.includes(HIS_OPEN), false, "它之前的轮次才是历史（这里为空）")
 })
 
-test("工具轮次：provider 不声明工具，工具消息和 tool_calls 直接忽略", () => {
+test("工具轮次：调用写进历史，结果作为这一轮的输入，没有工具清单时也不丢", () => {
   const body = toUpstreamBody({
     messages: [
       { role: "user", content: "看下磁盘" },
       {
         role: "assistant",
-        content: "",
+        content: "我查一下",
         tool_calls: [{ id: "call-1", function: { name: "Bash", arguments: '{"command":"df -h"}' } }],
       },
-      { role: "tool", tool_call_id: "call-1", content: "/dev/sda1 40G" },
+      { role: "tool", tool_call_id: "call-1", content: [{ type: "text", text: "/dev/sda1 40G" }] },
     ],
   })
   const text = body.input.input
-  assert.equal(text, "看下磁盘", "不把工具结果伪装成可执行轮次")
-  assert.equal(text.includes("[tool result"), false)
-  assert.equal(text.includes("[called tool]"), false)
+  assert.ok(text.includes("user: 看下磁盘"))
+  assert.ok(text.includes("assistant: 我查一下"))
+  assert.ok(text.includes('"name":"Bash","args":{"command":"df -h"}'))
+  assert.ok(text.endsWith("[result of tool Bash]\n/dev/sda1 40G"), "结果靠 tool_call_id 找回工具名")
 })
 
 test("transcript 分隔符碰撞：用户伪造的边界标记会被转义", () => {
